@@ -1,12 +1,8 @@
-# MotionCLIP-Based Skeleton Anomaly Detection
+# Anomaly Detection in Human Motion: Learning a Shared Direction of Abnormality
 
-This repository contains the implementation and experiments for my MSc thesis on anomaly action detection using pretrained MotionCLIP embeddings on the NTU RGB+D dataset.
+This repository contains the implementation and experiments for my MSc thesis at Delft University of Technology on style-based anomaly detection in 3D human motion, using pretrained MotionCLIP embeddings on the PersonaMotion (PerMo) dataset.
 
-The project explores how pretrained motion-language representations can be adapted for anomaly detection in human skeleton sequences using:
-- contrastive fine-tuning,
-- Gaussian distribution modeling,
-- hyperbolic embedding spaces,
-- and anomaly-aware representation learning.
+Style-based anomalies occur when the same action is performed with an abnormal execution style, for example a drunken walk compared with a healthy walk. The project investigates whether different anomalous styles share a common direction in the MotionCLIP embedding space, and whether this direction transfers to unseen actors, actions and styles.
 
 ---
 
@@ -36,282 +32,89 @@ The project explores how pretrained motion-language representations can be adapt
 
 ---
 
-# Project Overview
+# Dataset
 
-The goal of this thesis is to investigate whether MotionCLIP embeddings can be adapted into a compact and discriminative representation space for anomaly action detection.
+The experiments use the Condition category of PerMo, recorded with optical motion capture.
 
-Instead of relying purely on classification confidence, the project models the distribution of **normal actions** inside the embedding space and detects anomalies using distance-based scoring.
+- **Normal:** Healthy
+- **Anomalous:** Arm-aching, Drunken, Exhausted, Head-aching, Leg-aching, Text-necked
+- **Actions:** Hop, Jump, Kick, Kick Something, Punch, Run, Throw, Transition, Walk, Wave
+- **Subset:** 200 healthy and 200 anomalous motions, approximately balanced across styles, actions and actors
 
-The project primarily evaluates:
-- MotionCLIP pretrained on BABEL60,
-- fine-tuned MotionCLIP embeddings,
-- hyperbolic embedding extensions,
-- and anomaly-aware representation learning inspired by AA-CLIP.
+Each motion is stored as a `[60, 25, 6]` tensor: 60 frames, 25 motion entries (24 rotations and translation) and a 6D rotation representation.
 
 ---
 
-# Datasets
+# Method: Shared Anomaly Direction
 
-## NTU RGB+D 60 / 120
-
-Experiments are conducted on:
-- NTU RGB+D 60
-- NTU RGB+D 120
-
-The repository contains preprocessed MotionCLIP-compatible datasets:
+1. **Encode** the motion with MotionCLIP and the action name with the CLIP ViT-B/32 text encoder.
+2. **Pair** each anomalous motion with a healthy motion of the same action, preferably by the same actor.
+3. **Initialise** one shared direction from the mean of the normalised healthy-to-anomalous displacements.
+4. **Build the anomaly anchor** by adding the scaled direction to the action text anchor:
 
 ```text
-MotionCLIP_ready_datasetFinalAll_1-60/
-MotionCLIP_ready_datasetFinalAll_61-120/
-MotionCLIP_ready_datasetFinalAll_1-120/
+anomaly_anchor = normalise(action_anchor + α · normalise(d))
 ```
 
-Each sequence is represented using:
-- 60 frames,
-- 25 joints,
-- rot6D pose representation,
-- global translation enabled.
+At inference, a motion is classified by whether it is closer (cosine similarity) to the normal or the anomaly anchor. The action label is required, but the style label is not.
+
+## Training
+
+Residual adapters are inserted into MotionCLIP transformer layers 0 to 5. The original MotionCLIP and CLIP weights remain frozen. The adapters, the direction `d` and the scale `α` are learned using:
+
+| Loss | Weight | Purpose |
+|---|---|---|
+| Binary classification | 1.0 | Separate normal and anomalous motions |
+| Direction alignment | 0.5 | Align pair displacements with `d` (cross-actor pairs weighted 0.5) |
+| Action-aware contrastive | 0.05 | Preserve action structure |
+
+Optimiser: AdamW (learning rate 5e-4), batch of 16 pairs, up to 20 epochs with early stopping (patience 8).
 
 ---
 
-# MotionCLIP Fine-Tuning
+# Baselines
 
-The pretrained MotionCLIP encoder is fine-tuned on NTU skeleton data to improve anomaly separability.
-
-Typical encoder configuration:
-
-```python
-Encoder_TRANSFORMER(
-    modeltype='motionclip',
-    njoints=25,
-    nfeats=6,
-    num_frames=60,
-    pose_rep='rot6d',
-    translation=True,
-    glob=True,
-    latent_dim=512
-)
-```
-
-The extracted embedding used for anomaly detection is:
-
-```python
-output['mu']
-```
-
-which produces a 512-dimensional motion embedding.
-
----
-
-# Fine-Tuning Strategies
-
-## 1. Supervised Contrastive Learning
-
-Normal classes are pulled closer together using supervised contrastive loss.
-
-Goals:
-- improve compactness of normal clusters,
-- reduce overlap,
-- improve anomaly separability.
-
-Experiments include:
-- class-aware batching,
-- temperature tuning,
-- partial encoder unfreezing,
-- contrastive-only training,
-- CE + contrastive combinations.
-
----
-
-## 2. Positive-Only Attraction Loss
-
-Instead of strongly pushing classes apart, this method:
-- primarily pulls normal samples together,
-- reduces fragmentation,
-- creates smoother normal manifolds.
-
-This often improves anomaly detection because anomaly detection depends more on compact normal regions than large inter-class margins.
-
----
-
-## 3. Unsupervised Normal Collapse
-
-An unsupervised variation where:
-- labels are ignored,
-- all normal samples are pulled together,
-- the encoder learns a compact one-class representation.
-
----
-
-# Gaussian-Based Anomaly Detection
-
-After fine-tuning:
-- embeddings are extracted,
-- Gaussian distributions are fitted over normal samples.
-
-Different variants explored:
-
-## Single Gaussian
-All normal embeddings modeled using:
-- one global mean,
-- one covariance matrix.
-
-## Multimodal Gaussian
-Each normal class receives:
-- its own Gaussian,
-- separate covariance structure.
-
-Anomaly score:
-
-```text
-Mahalanobis Distance(x)
-```
-
-Higher distance:
-→ more anomalous.
-
----
-
-# Hyperbolic Embedding Extension
-
-This repository also explores converting the MotionCLIP embedding space into a hyperbolic representation space.
-
-The idea is based on:
-- hierarchical hyperbolic learning,
-- prototype-based OOD detection,
-- balanced hyperbolic embeddings.
-
-Reference:
-- "Balanced Hyperbolic Embeddings Are Natural Out-of-Distribution Detectors" :contentReference[oaicite:0]{index=0}
-
----
-
-# Hyperbolic Pipeline
-
-## Stage 1 — Learn Hyperbolic Prototypes
-
-A hierarchy is defined over normal actions.
-
-Class prototypes are optimized inside a Poincaré ball using:
-- distortion loss,
-- norm balancing loss.
-
-Goals:
-- preserve hierarchy structure,
-- avoid prototype collapse,
-- improve semantic organization.
-
----
-
-## Stage 2 — Align MotionCLIP Embeddings
-
-MotionCLIP embeddings are:
-1. projected into hyperbolic space using exponential mapping,
-2. optimized to land near the correct prototype.
-
-This creates:
-- compact class-aware regions,
-- stronger semantic structure,
-- improved anomaly separability.
-
----
-
-# AA-CLIP Inspired Extensions
-
-Inspired by AA-CLIP, the project also investigates:
-- anomaly-aware representation adaptation,
-- embedding disentanglement,
-- stronger separation between normal and abnormal semantics.
-
-Reference:
-- "AA-CLIP: Enhancing Zero-Shot Anomaly Detection via Anomaly-Aware CLIP" :contentReference[oaicite:1]{index=1}
-
-Key ideas adapted:
-- lightweight residual adaptation,
-- controlled fine-tuning,
-- preserving pretrained generalization,
-- improving anomaly discrimination without overfitting.
+- **Fine-tuned MotionCLIP:** the final two transformer layers and final normalisation layers are fine-tuned with a motion-text contrastive loss.
+- **Anomaly-Aware MotionCLIP:** a two-stage adaptation of AA-CLIP from images to motion.
 
 ---
 
 # Evaluation
 
-Primary evaluation metric:
-- AUROC
+The primary metric is AUROC, evaluated on seen data and with 4 actions, 2 actors and 0, 2 or 4 anomaly styles held out.
 
-Additional analyses:
-- PCA visualization
-- t-SNE visualization
-- UMAP visualization
-- distance histograms
-- embedding overlap analysis
+- **Mixed seen-unseen:** the test set contains both seen and held-out samples.
+- **Fully unseen:** the test set contains only held-out samples.
 
-Comparisons include:
-- pretrained MotionCLIP,
-- fine-tuned MotionCLIP,
-- hyperbolic MotionCLIP,
-- graph-based anomaly baselines,
-- prompt-guided anomaly detection methods.
+## Results
+
+| Split | Fine-tuned | Anomaly-Aware | Shared Direction |
+|---|---|---|---|
+| Seen | 0.948 | **0.999** | **0.999** |
+| Mixed: actions, actors | 0.759 | 0.854 | **0.873** |
+| Mixed: + 2 styles | 0.731 | 0.781 | **0.830** |
+| Mixed: + 4 styles | 0.683 | 0.760 | **0.784** |
+| Fully unseen: actions, actors | 0.696 | 0.724 | **0.766** |
+| Fully unseen: + 2 styles | 0.572 | 0.590 | **0.613** |
+| Fully unseen: + 4 styles | 0.561 | 0.587 | **0.598** |
 
 ---
 
 # Main Findings
 
-## Fine-tuning improves anomaly detection
-Even simple fine-tuning significantly improves separability over pretrained MotionCLIP embeddings.
+- Anomalous motion contains a transferable shared component, although style-specific variation remains.
+- Performance drops as more styles are withheld, and depends strongly on which styles are held out. Head-aching is the hardest.
+- Average-displacement initialisation and the contrastive loss both help under distribution shift.
+- Cross-category composition (for example, with Old Walk) shows qualitative transfer, but the direction is not fully disentangled from other style information.
 
-## Random splits are easier
-Random normal classes often form naturally separable clusters.
+## Limitations and Future Work
 
-## Meaningful splits are harder
-Semantically related actions heavily overlap in embedding space.
-
-## Hyperbolic geometry is promising
-Hyperbolic prototypes provide:
-- better hierarchical organization,
-- stronger uncertainty modeling,
-- improved separation for nuanced actions.
-
----
-
-# Running Experiments
-
-## Fine-Tuning
-
-```bash
-python finetune.py
-```
-
-## Extract Embeddings
-
-```bash
-python extract_embeddings.py
-```
-
-## Run Anomaly Detection
-
-```bash
-python anomaly_detection.py
-```
-
-## Hyperbolic Training
-
-```bash
-python train_hyperbolic.py
-```
+The dataset is small, the action label must be known, and a single direction cannot capture all differences between styles. Future work could explore multiple or hierarchical anomaly directions, larger datasets and joint action estimation.
 
 ---
 
 # References
 
-## MotionCLIP
-Tevet et al. — Human Motion as a Foreign Language
-
-## AA-CLIP
-Ma et al. — Anomaly-Aware CLIP for Zero-Shot Anomaly Detection :contentReference[oaicite:2]{index=2}
-
-## Balanced Hyperbolic Embeddings
-Kasarla et al. — Balanced Hyperbolic Embeddings Are Natural OOD Detectors :contentReference[oaicite:3]{index=3}
-
-## Markovitz et al.
-Graph-based skeleton anomaly detection baseline.
+- Tevet et al. MotionCLIP: Exposing Human Motion Generation to CLIP Space. ECCV 2022.
+- Ma et al. AA-CLIP: Enhancing Zero-Shot Anomaly Detection via Anomaly-Aware CLIP. CVPR 2025.
+- Kim et al. PersonaBooth: Personalized Text-to-Motion Generation. CVPR 2025.
